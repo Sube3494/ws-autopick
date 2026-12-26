@@ -146,8 +146,9 @@ export class UserRunner {
     }
 
 
+    const shouldBypassDedupe = isCancellationEvent(event);
     const dedupeKey = `${event.sourceLabel}:${event.eventId}`;
-    if (this.dedupe.has(dedupeKey)) {
+    if (!shouldBypassDedupe && this.dedupe.has(dedupeKey)) {
       return;
     }
 
@@ -176,7 +177,9 @@ export class UserRunner {
     try {
       await this.client.deliver(event);
       this.onDelivered?.(event.apiKey);
-      this.dedupe.remember(dedupeKey);
+      if (!shouldBypassDedupe) {
+        this.dedupe.remember(dedupeKey);
+      }
       this.lastSuccessPushAt = new Date().toISOString();
       if (event.kind === "upsert") {
         this.scheduleMealCompleteIfNeeded(event);
@@ -301,6 +304,22 @@ export class UserRunner {
 
     const identity = this.orderIdentityByOrderId.get(orderId);
     if (!identity?.platform || !identity.orderNo) {
+      // 服务重启后尚未缓存老订单时，取消类事件仍需凭 sourceId 通知主系统复核
+      if (isCancellationStatusHint(statusHint)) {
+        return {
+          kind: "progress",
+          sourceLabel: this.user.label,
+          apiKey: this.user.apiKey,
+          eventId: `${this.user.label}:${orderId}:progress:status:${statusHint}`,
+          platform: this.user.platform,
+          orderNo: orderId,
+          sourceId: orderId,
+          progress: {
+            statusHint,
+          },
+          rawPayload,
+        };
+      }
       return null;
     }
 
@@ -540,4 +559,23 @@ function matchOrderIdentity(
 function isAlreadyPickedLikeStatus(status?: string) {
   const text = String(status || "").trim();
   return /已拣货|拣货中|已完成|取消|删除|配送中/.test(text);
+}
+
+function isCancellationStatusHint(statusHint?: string) {
+  const normalized = String(statusHint || "").trim().toLowerCase();
+  return normalized === "cancel"
+    || normalized === "refund"
+    || normalized === "close"
+    || normalized === "closed"
+    || normalized === "rollback";
+}
+
+function isCancellationEvent(event: DeliveryEvent) {
+  if (event.kind === "delete") {
+    return true;
+  }
+  if (event.kind === "progress") {
+    return isCancellationStatusHint(event.progress.statusHint);
+  }
+  return /取消|已退款|全额退款|退款成功|已关闭|cancel|closed/i.test(String(event.payload.status || ""));
 }

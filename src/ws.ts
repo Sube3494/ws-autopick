@@ -110,6 +110,19 @@ export class MaiyatianWsClient {
     }
 
     const notify = parseWsNotify(parsed);
+    if (
+      notify.kind === "ignore"
+      && notify.reason !== "heartbeat"
+      && notify.reason !== "login"
+      && notify.reason !== "order_monitor"
+      && notify.reason !== "empty-cmd"
+    ) {
+      logger.warn("ws notify ignored", {
+        label: this.user.label,
+        reason: notify.reason,
+        rawPreview: raw.slice(0, 400),
+      });
+    }
     await this.hooks.onNotify(notify);
   }
 
